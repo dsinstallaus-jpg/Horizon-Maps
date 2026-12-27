@@ -512,8 +512,13 @@ private fun CarScreenBody(engine: NavEngine, a: android.graphics.Rect?, actions:
             kotlinx.coroutines.delay(150)
             val step = with(dens) { 48.dp.toPx() }
             val need = if (grownH[0] > aboveH) (grownH[0] - aboveH) + with(dens) { 8.dp.toPx() } else step
+            // (inside an average speed check its line stays, whatever the room: it went just before the end camera, magnazan #486)
+            // (two with a lorry's limit showing too: that one comes first and must stay as well)
+            val inCheck = engine.avgInfo?.let { !it.ahead } == true
+            val keep = if (inCheck) (if (engine.lorryWarn != null) 2 else 1) else 0
             if (extraMax > extraCap) extraMax = extraCap
-            else if (extraFreePx < 0f && extraMax > 0) { grownH[0] = maxOf(grownH[0], aboveH); extraMax -= 1 }
+            else if (extraMax < keep) extraMax = minOf(keep, extraCap)
+            else if (extraFreePx < 0f && extraMax > keep) { grownH[0] = maxOf(grownH[0], aboveH); extraMax -= 1 }
             else if (extraFreePx > need && extraMax < extraCap) extraMax += 1
         }
         if (showTurn && !settingsOpen && !altsOpen && !searching && !stopsOpen) Box(Modifier.padding(start = left, top = top).width(turnCardW)
@@ -822,13 +827,18 @@ private fun CarScreenBody(engine: NavEngine, a: android.graphics.Rect?, actions:
         // parking" and losing the buttons. It's measured at its own height, and the scale that makes that fit is used)
         if (arr != null) {
             var arrH by remember { mutableStateOf(0f) }
-            val room = (maxHeight - top - bottom).coerceAtLeast(1.dp)
+            // (an average speed check still being driven keeps its line, under the card: it went with the turn card, #486)
+            val avgStrip = engine.avgInfo?.let { !it.ahead } == true
+            val room = (maxHeight - top - bottom - (if (avgStrip) 64.dp else 0.dp)).coerceAtLeast(1.dp)
             val fit = if (arrH > 0f) (room.value / arrH).coerceIn(0.5f, 1f) else 1f
             // (top left, where the turn card was, on a wide screen; along the bottom of a tall one)
             Box(Modifier.align(if (portrait) Alignment.BottomCenter else Alignment.TopStart).padding(start = left, end = rightBottom, top = top, bottom = bottom)) {
                 CompositionLocalProvider(LocalDensity provides Density(dens.density * fit, dens.fontScale)) {
+                  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // (its height in this screen's dp at full size, whatever scale it's drawn at now)
                     ArrivalCard(engine, arr, Modifier.wrapContentHeight(unbounded = true, align = Alignment.Top).onSizeChanged { val h = it.height / dens.density / fit; if (kotlin.math.abs(h - arrH) > arrH * 0.02f) arrH = h }, compact = small)
+                    if (avgStrip) AvgCheckStrip(engine)
+                  }
                 }
             }
         }

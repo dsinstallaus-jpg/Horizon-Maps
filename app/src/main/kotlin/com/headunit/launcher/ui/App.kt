@@ -168,7 +168,8 @@ fun App(prefs: Prefs, engine: NavEngine, map: MapBinding) { SafeArea(prefs) { Te
     // goes off as usual (it was kept on whenever the app was open, a big battery drain on a phone left with the app open).
     // A head unit keeps it on all the time
     val onPhone = remember { engine.onPhone() }
-    val keepOn = prefs.b(PreferenceKeys.KEEPON, true) && (!onPhone || (engine.route != null && !engine.previewing) || prefs.b(PreferenceKeys.KEEPON_NOROUTE, false))
+    // (and while flying over the route, which plays in the preview: the phone's screen timeout switched it off part way, #560)
+    val keepOn = prefs.b(PreferenceKeys.KEEPON, true) && (!onPhone || (engine.route != null && !engine.previewing) || engine.flyingOver || prefs.b(PreferenceKeys.KEEPON_NOROUTE, false))
     LaunchedEffect(bright, dimNight, dark, keepOn) {
         val win = findActivity(hostCtx)?.window ?: return@LaunchedEffect
         val dim = dimNight && dark
@@ -406,7 +407,7 @@ fun App(prefs: Prefs, engine: NavEngine, map: MapBinding) { SafeArea(prefs) { Te
                         // (stretched up behind the camera notch with the map: it used to start under it, a hard edge across the top)
                         Box(Modifier.fillMaxSize().bleedCutout(bleed)) { NightSky(Modifier.fillMaxWidth().fillMaxHeight(0.2f)) }
                     // in a tunnel (no GPS) the map is dimmed a little, as the car's own screen would be
-                    if (engine.deadReckoning && !c.dark && prefs.b(PreferenceKeys.TUNNELDIM, true)) Box(Modifier.fillMaxSize().bleedCutout(bleed).background(Color.Black.copy(alpha = 0.35f)))
+                    if (engine.deadReckoning && !engine.deadReckoningLong && !c.dark && prefs.b(PreferenceKeys.TUNNELDIM, true)) Box(Modifier.fillMaxSize().bleedCutout(bleed).background(Color.Black.copy(alpha = 0.35f)))
                     val wxCode = prefs.mapWeather(engine.weather?.code)
                     // rain, snow or fog over the map to match the real weather where you are
                     // (the map draws rain and snow itself now; the screen overlay is kept for fog, and for when the map can't)
