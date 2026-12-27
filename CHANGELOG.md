@@ -2,6 +2,35 @@
 
 Everything that has changed in Horizon Nav, newest first. Each version lists what's new, what's improved and what's fixed. Changes that are ready but not published yet are under Unreleased.
 
+## Fork: fixes brought back from later versions (27 Dec 2026)
+
+This copy is Horizon Nav 1.0.1022, kept as it was, with only these fixes taken from later versions (up to 1.0.1475). No new features or new looks were added. The untouched 1.0.1022 is still at the tag v1.0.1022.
+
+### Fixed
+- Arrival time: a traffic jam could be counted twice, once in the route's traffic and again as an incident, nearly doubling the time left (#514)
+- Day and night on Auto: the map switches to day about 25 minutes after sunrise, when it's really light, instead of right at sunrise (#523)
+- Long tunnels: when the GPS goes in a tunnel the arrow carries on to the tunnel's far end at your speed, instead of stopping after two minutes (#480)
+- Arriving: the route no longer goes past the door and round the block, or up the road to turn round, just to put the destination on your side of a quiet street. Once you're level with it, it plans again quietly so the route ends where you are
+- Roundabouts: the arrow on the turn card points the way the route really leaves, snapped to clear steps so it doesn't run into the other exits, and the small "Then at the roundabout" picture matches (#578, #589)
+- Crossings, speed bumps and stop signs are no longer missed on winding roads (#481)
+- Road closures: a closed lane, slip road or the other side of a motorway no longer counts as your road being closed, so you're not sent off it (#704)
+- Quickest route first: with Prefer simpler routes and Prefer main roads both off, the quickest route is always offered first (#656)
+- Other routes: choosing another route carries on from where you are, instead of jumping hundreds of metres ahead for a moment (#580)
+- Search: when you type "street, town", results in that town come first (#581)
+- Long trips: looking for a faster route no longer freezes the screen for a moment (#735)
+- Average speed checks: the average and safe speed no longer start again part way through a check, and the line stays on the car screen (#486)
+- Android Auto: on cars that send their position slowly, the phone's GPS is used so the arrow no longer moves in jumps, and the speed limit changes as you reach the sign (#483, #489, #494)
+- Android Auto: a slow phone no longer freezes the car screen while the turn notification is posted (#489)
+- Android Auto: after unplugging, the old car engine stops completely and its memory is given back (#734)
+- Android Auto: its own zoom and re-centre buttons come back again in full screen (#521)
+- "Park here" still shows if the phone closed the app just after you parked (#485)
+- Car parks near your destination: named ones are shown first instead of three plain "Car park" entries (#490)
+- A place shared to the app from another app is used once, not again when you reopen the app from the recent apps list (#724)
+- Speedometer: the figures stay inside the ring at larger text sizes (#517)
+- Fly over route: the phone's screen stays on for the whole flight (#560)
+- Route overview: the fuel or charging stop box is no longer oversized
+- Network: each reply from a server is closed once read, so connections aren't left open (#571)
+
 ## Unreleased
 
 ### New
