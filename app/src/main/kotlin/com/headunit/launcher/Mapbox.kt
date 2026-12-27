@@ -100,7 +100,7 @@ object MapboxRest {
         c.readTimeout = readMs
         c.setRequestProperty("User-Agent", "HorizonNav/1.0")
         val code = try { c.responseCode } catch (e: IOException) { NetHealth.note(e, "Mapbox " + (try { URL(url).path.split('/').filter { it.isNotBlank() }.take(2).joinToString("/") } catch (x: Exception) { "" })); throw IOException("no signal") }
-        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         if (code !in 200..299) throw httpError(code, body)
         return body
     }
@@ -421,8 +421,11 @@ object MapboxRest {
         // when going straight on and turning across into the drive is the obvious way. When the end of the route looks like such a
         // loop, it's asked again without that: if that's clearly quicker or shorter, it's used instead
         val r0 = got.firstOrNull()
-        val pastIt = r0 != null && drivesPastEnd(r0)
-        if (curbSide && r0 != null && !quick && usedUrl.contains("&approaches=") && (pastIt || looksLikeLoop(r0))) {
+        // "arrive on your side" is for roads you can't just cross: on a quiet street a turn-round or a loop to get the door on the
+        // kerb side is never worth it, so there the shorter turn-rounds are caught too and the plain route is wanted
+        val quiet = r0 != null && quietEnd(r0)
+        val pastIt = r0 != null && drivesPastEnd(r0, if (quiet) minOf(100.0, maxOf(50.0, r0.len * 0.4)) else 250.0)
+        if (curbSide && r0 != null && !quick && usedUrl.contains("&approaches=") && (pastIt || looksLikeLoop(r0, quiet))) {
             try {
                 val plain = usedUrl.replace(Regex("&approaches=[^&]*"), "")
                 val o3 = JSONObject(get(plain, 8000, 15000))
@@ -431,7 +434,7 @@ object MapboxRest {
                     val alt = (0 until a3.length()).mapNotNull { try { parse(a3.getJSONObject(it), leftHand) } catch (e: Exception) { null } }
                     val p0 = alt.firstOrNull()
                     // (going right past the door and round to come back: the plain way is used unless it's actually slower)
-                    if (p0 != null && (p0.time <= r0.time - 40.0 || p0.len <= r0.len - 300.0 || (pastIt && p0.time <= r0.time + 15.0))) return alt
+                    if (p0 != null && (p0.time <= r0.time - 40.0 || p0.len <= r0.len - 300.0 || ((pastIt || quiet) && p0.time <= r0.time + 15.0))) return alt
                 }
             } catch (e: Exception) { /* keep the kerb-side route */ }
         }
@@ -439,28 +442,42 @@ object MapboxRest {
     }
 
     /**
-     * The route goes right past where it ends (within 40 m) and then carries on for 250 m or more before coming back to it: a
+     * The route goes right past where it ends (within 40 m) and then carries on for [carry] m or more before coming back to it: a
      * detour just to arrive on your side of the road (Nubber99 was taken past his own front door, round a roundabout and back,
      * nearly 2 km; that was too long and had no plain turns, so the check below missed it).
      */
-    private fun drivesPastEnd(r: Route): Boolean {
+    private fun drivesPastEnd(r: Route, carry: Double = 250.0): Boolean {
         val end = r.pts.lastOrNull() ?: return false
         val n = minOf(r.pts.size, r.cum.size)
         for (i in 0 until n) {
-            if (r.cum[i] > r.len - 250.0) break
+            if (r.cum[i] > r.len - carry) break
             if (Geo.dist(r.pts[i], end) < 40.0) return true
         }
         return false
     }
 
     /** Two or more turns in the last 700 m before arriving: perhaps a loop round the block just to arrive on the kerb side. */
-    private fun looksLikeLoop(r: Route): Boolean {
+    private fun looksLikeLoop(r: Route, quiet: Boolean = false): Boolean {
         val end = r.len
         val turns = r.steps.count { st ->
             val m = st.maneuver
             st.off > end - 700.0 && st.off < end - 5.0 && (m.startsWith("TURN_") || m.startsWith("SHARP_") || m == "MAKE_UTURN")
         }
-        return turns >= 2
+        // (a U-turn just before arriving is a loop on its own: the route carries on past the door only to turn round and come back)
+        val uturn = r.steps.any { st -> st.maneuver == "MAKE_UTURN" && st.off > end - 400.0 && st.off < end - 5.0 }
+        return turns >= 2 || (quiet && uturn)
+    }
+
+    /**
+     * The road the route ends on is a quiet one (a residential street, not a main road, motorway or dual carriageway): the last 200 m
+     * are signed under about 40 mph (63 km/h) and the road has no route number. Only then is "arrive on your side of the road" given up
+     * for a plain route: on a road you can't just walk across it still matters. False when the limits aren't known.
+     */
+    fun quietEnd(r: Route): Boolean {
+        val near = r.limits.filter { it.end > r.len - 200.0 }
+        if (near.isEmpty() || near.maxOf { it.ms } >= 17.5) return false
+        val road = r.steps.lastOrNull { it.off < r.len - 5.0 }?.street.orEmpty()
+        return !Regex("\\b[A-Z]{1,2}\\s?\\d{1,4}\\b").containsMatchIn(road)
     }
 
     /**
@@ -534,6 +551,15 @@ object MapboxRest {
         val apiLen = r.optDouble("distance", total).takeIf { it > 0 } ?: total
         // Mapbox's distances and the line's own differ by a few metres: offsets are scaled onto the line
         val k = if (apiLen > 0) total / apiLen else 1.0
+        // the compass heading of the route's own line from [off] to [ahead] metres on (null when the line is too short there)
+        fun lineHeading(off: Double, ahead: Double): Double? {
+            if (pts.size < 2) return null
+            var i = 0
+            while (i < pts.size - 1 && cum[i] < off) i++
+            var j = i
+            while (j < pts.size - 1 && cum[j] < off + ahead) j++
+            return if (Geo.dist(pts[i], pts[j]) < 8.0) null else Geo.bearing(pts[i], pts[j])
+        }
         val steps = ArrayList<Step>()
         val laneSecs = ArrayList<LaneSec>()
         val sevList = ArrayList<Int>()
@@ -580,7 +606,10 @@ object MapboxRest {
                         val outI = x.optInt("out", -1); val inI = x.optInt("in", -1)
                         if (b != null && outI in 0 until b.length()) {
                             for (bi in 0 until b.length()) if (bi != outI && bi != inI) rbOthers += b.getDouble(bi)
-                            steps[rbIdx] = steps[rbIdx].copy(rbOut = b.getDouble(outI), rbExits = rbOthers.toList())
+                            // the exit's way out is the route's own line 30 m past the exit, not the exit road's bearing at the junction: where
+                            // the road leaves the ring at an angle and bends away, the picture pointed somewhere else than the line on the
+                            // map goes (fahadfadi, #589)
+                            steps[rbIdx] = steps[rbIdx].copy(rbOut = lineHeading(at, 30.0) ?: b.getDouble(outI), rbExits = rbOthers.toList())
                         }
                         rbIdx = -1
                     }
@@ -959,6 +988,9 @@ object MapboxRest {
         val addressy = pcPlace != null || q.trim().firstOrNull()?.isDigit() == true
         if (pcPlace != null) out += pcPlace
         if (addressy) { add(geoArr); osmList?.forEach { addOne(it) }; add(boxArr) } else { add(boxArr); add(geoArr); osmList?.forEach { addOne(it) } }
+        // "Street 43, Town": a result that names the town you typed comes first. Mapbox can answer with a village of a similar name
+        // ("Novi Banovci" gave "Banovci Dunav") while another search has the right one lower down (smajser, #581)
+        townFirst(out, q)
         // both Mapbox searches failed (a refused token, a limit): say so, rather than "no matches"
         if (out.isEmpty() && boxArr == null && geoArr == null) (box.error ?: geo.error)?.let { if (it.message?.contains("(40") == true || it.message?.contains("limit") == true) throw it }
         if (out.size < 5 && osmList == null && !stale()) try {
@@ -973,6 +1005,21 @@ object MapboxRest {
             }
         } catch (e: Exception) { }
         return out
+    }
+
+    /** [s] in lower case with no accents, for comparing a typed place with the ones found. */
+    private fun plain(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase().trim()
+
+    /** Moves the results that name the town typed after the last comma (3+ letters) to the front, keeping the order otherwise. */
+    private fun townFirst(out: MutableList<Place>, q: String) {
+        if (out.size < 2 || !q.contains(',')) return
+        val town = plain(q.substringAfterLast(','))
+        if (town.length < 3) return
+        // (the whole word or words, so "Banovci" isn't taken for "Novi Banovci")
+        val hit = Regex("(^|[^\\p{L}\\p{N}])" + Regex.escape(town) + "($|[^\\p{L}\\p{N}])")
+        val (yes, no) = out.partition { hit.containsMatchIn(plain(it.name + ", " + it.sub)) }
+        if (yes.isEmpty() || no.isEmpty()) return
+        out.clear(); out.addAll(yes); out.addAll(no)
     }
 
     private fun poiQuery(kind: String) = when (kind) {

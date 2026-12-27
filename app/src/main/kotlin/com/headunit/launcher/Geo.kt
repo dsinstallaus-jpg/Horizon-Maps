@@ -254,7 +254,7 @@ object TomTomRest {
         c.readTimeout = readMs
         c.setRequestProperty("User-Agent", "HorizonNav/1.0")
         val code = c.responseCode
-        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         if (code !in 200..299) throw httpError(code, body)
         return body
     }
@@ -388,7 +388,7 @@ object TomTomRest {
         c.setRequestProperty("Content-Type", "application/json")
         c.outputStream.use { it.write(body.toByteArray()) }
         val code = c.responseCode
-        val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+        val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         if (code !in 200..299) throw httpError(code, text)
         return text
     }
@@ -403,6 +403,9 @@ object TomTomRest {
 
     /** False once TomTom has refused a request for speed limit sections (then routes are asked for without them). */
     @Volatile private var speedSecOk = true
+    /** TomTom answers the request for tunnel sections (if it ever refuses them, they're not asked for again, and that refusal isn't taken
+     *  for one of the speed limits, which would have stopped those being asked for too). */
+    @Volatile private var tunnelSecOk = true
 
     /**
      * TomTom's live traffic along a road already chosen (another service's route): TomTom is given the line itself and times
@@ -466,15 +469,18 @@ object TomTomRest {
         val attempts = ArrayList<String>()
         if (quick) {
             // rerouting: only two quick tries, so a weak signal does not leave you waiting through ten slow requests
+            attempts += "$classic$lang&sectionType=traffic&sectionType=lanes&sectionType=tunnel"
             attempts += "$classic$lang&sectionType=traffic&sectionType=lanes"
             attempts += classic
         } else {
         if (dep.isNotEmpty()) {
+            attempts += "$classic$dep$lang&sectionType=traffic&sectionType=lanes&sectionType=tunnel"
             attempts += "$classic$dep$lang&sectionType=traffic&sectionType=lanes"
             attempts += "$classic$dep&sectionType=traffic&sectionType=lanes"
             attempts += "$classic$dep"
         }
         if (evParams.isNotEmpty()) attempts += "$classic$lang&sectionType=traffic&sectionType=lanes$evParams"
+        attempts += "$classic$lang&sectionType=traffic&sectionType=lanes&sectionType=tunnel"
         attempts += "$classic$lang&sectionType=traffic&sectionType=lanes"
         attempts += "$classic&sectionType=traffic&sectionType=lanes"
         attempts += "$classic&sectionType=traffic"
@@ -494,6 +500,7 @@ object TomTomRest {
             for (u in attempts) { if (u.contains("sectionType=lanes")) withLimits += "$u&sectionType=speedLimit"; withLimits += u }
             attempts.clear(); attempts.addAll(withLimits)
         }
+        if (!tunnelSecOk) attempts.removeAll { it.contains("sectionType=tunnel") }
         var body: String? = null
         var last: IOException? = null
         departApplied = false
@@ -506,7 +513,8 @@ object TomTomRest {
             catch (e: IOException) {
                 last = e
                 val m = e.message ?: ""
-                if (m.startsWith("HTTP 400") && u.contains("sectionType=speedLimit")) speedSecOk = false
+                if (m.startsWith("HTTP 400") && u.contains("sectionType=tunnel")) tunnelSecOk = false
+                else if (m.startsWith("HTTP 400") && u.contains("sectionType=speedLimit")) speedSecOk = false
                 // no signal, a bad key or too many requests: trying the other request variants cannot help (and only uses up the quota)
                 if (!m.startsWith("HTTP") || m.startsWith("HTTP 401") || m.startsWith("HTTP 403") || m.startsWith("HTTP 429")) break
             }
@@ -648,7 +656,7 @@ object TomTomRest {
         c.setRequestProperty("TomTom-Api-Version", "2")
         c.setRequestProperty("User-Agent", "HorizonNav/1.0")
         val code = c.responseCode
-        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         if (code !in 200..299) throw IOException("HTTP $code ${body.take(120)}")
         val arr = JSONObject(body).optJSONArray("incidents") ?: JSONArray()
         val out = ArrayList<Incident>()
@@ -670,7 +678,8 @@ object TomTomRest {
                     2, 3, 4, 5, 10, 11, 14 -> "danger"
                     else -> pr.optString("iconCategory").let { if (it.isNotEmpty() && !it[0].isDigit()) it else "other" }
                 }
-                out += Incident(pr.optString("id"), cat, ev, pr.optInt("delay", pr.optInt("delayInSeconds", 0)), pts, pr.optInt("magnitudeOfDelay", 0).coerceIn(0, 3))
+                // (a closure whose description says it's only a lane)
+                out += Incident(pr.optString("id"), if (cat == "roadClosed" && ev.contains("lane", true)) "laneClosed" else cat, ev, pr.optInt("delay", pr.optInt("delayInSeconds", 0)), pts, pr.optInt("magnitudeOfDelay", 0).coerceIn(0, 3))
             } catch (e: Exception) { /* skip bad entry */ }
         }
         return out
@@ -793,9 +802,22 @@ object TomTomRest {
             }
             limits.sortBy { it.off }
         } catch (e: Exception) { /* speed limits are optional */ }
+        // the tunnels (TomTom's own sections), so the arrow carries on through one to its far end when the GPS goes (desko1973, #480)
+        val tunnelSecs = ArrayList<Pair<Double, Double>>()
+        try {
+            val secs = r.optJSONArray("sections") ?: JSONArray()
+            for (n in 0 until secs.length()) {
+                val sec = secs.getJSONObject(n)
+                if (!sec.optString("sectionType").equals("TUNNEL", true) || pts.isEmpty()) continue
+                val a = sec.optInt("startPointIndex", 0).coerceIn(0, pts.size - 1)
+                val b = sec.optInt("endPointIndex", a).coerceIn(0, pts.size - 1)
+                if (b > a && cum[b] - cum[a] >= 60.0) tunnelSecs += cum[a] to cum[b]
+            }
+            tunnelSecs.sortBy { it.first }
+        } catch (e: Exception) { /* tunnels are optional */ }
         val s = r.optJSONObject("summary")
         val len = s?.optDouble("lengthInMeters", 0.0)?.takeIf { it > 0 } ?: cum.lastOrNull() ?: 0.0
-        return Route(pts, cum, steps, len, s?.optDouble("travelTimeInSeconds", 0.0) ?: 0.0, s?.optDouble("trafficDelayInSeconds", 0.0) ?: 0.0, laneSecs, sev).also { it.delays = delays; it.limits = limits }
+        return Route(pts, cum, steps, len, s?.optDouble("travelTimeInSeconds", 0.0) ?: 0.0, s?.optDouble("trafficDelayInSeconds", 0.0) ?: 0.0, laneSecs, sev).also { it.tunnels = tunnelSecs; it.delays = delays; it.limits = limits }
     }
 }
 
@@ -824,7 +846,7 @@ object Weather {
             "&current=temperature_2m,weather_code,precipitation,rain,showers,snowfall&minutely_15=precipitation,snowfall&forecast_minutely_15=2&past_minutely_15=1"
         val c = URL(url).also { com.headunit.launcher.Net.check() }.openConnection() as HttpURLConnection
         c.connectTimeout = 10000; c.readTimeout = 10000
-        val root = JSONObject(c.inputStream.bufferedReader().readText())
+        val root = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
         val cur = root.getJSONObject("current")
         val code = cur.getInt("weather_code")
         var wet = cur.optDouble("precipitation", 0.0).takeIf { !it.isNaN() } ?: 0.0
@@ -865,7 +887,7 @@ object Weather {
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=6&timezone=auto"
         val c = URL(url).also { com.headunit.launcher.Net.check() }.openConnection() as HttpURLConnection
         c.connectTimeout = 10000; c.readTimeout = 15000
-        val j = JSONObject(c.inputStream.bufferedReader().readText())
+        val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
         val cur = j.getJSONObject("current")
         val nowHour = cur.getString("time").substring(0, 13)
         val h = j.getJSONObject("hourly")
@@ -911,7 +933,7 @@ object OsmSearch {
         // both services ask apps to say who they are
         c.setRequestProperty("User-Agent", "HorizonNav/1.0 (Android navigation app)")
         val code = c.responseCode
-        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         if (code !in 200..299) throw IOException("HTTP $code")
         return body
     }
